@@ -312,11 +312,17 @@ class WorkflowService:
                 # Extract and validate credentials based on node type
                 if node_type == "tool":
                     credential_id = node_data.get("credential_id")
-                    provider = node_data.get("provider_id")  # Tool nodes store provider_id
+                    provider = node_data.get("provider_id")
                     if provider:
                         if credential_id:
                             # Check specific credential
-                            self._check_credential_policy_compliance(credential_id, provider, PluginCredentialType.TOOL)
+                            from core.helper.credential_utils import check_credential_policy_compliance
+
+                            check_credential_policy_compliance(
+                                credential_id=credential_id,
+                                provider=provider,
+                                credential_type=PluginCredentialType.TOOL,
+                            )
                         else:
                             # Check default workspace credential for this provider
                             self._check_default_tool_credential(workflow.tenant_id, provider)
@@ -324,7 +330,6 @@ class WorkflowService:
                 elif node_type == "agent":
                     agent_params = node_data.get("agent_parameters", {})
 
-                    # Validate agent model (LLM model for the agent itself)
                     model_config = agent_params.get("model", {}).get("value", {})
                     if model_config.get("provider") and model_config.get("model"):
                         self._validate_llm_model_config(
@@ -332,7 +337,6 @@ class WorkflowService:
                         )
 
                         # Validate load balancing credentials for agent model if load balancing is enabled
-                        # Create a temporary node_data structure for the agent's model
                         agent_model_node_data = {"model": model_config}
                         self._validate_load_balancing_credentials(workflow, agent_model_node_data, node_id)
 
@@ -344,14 +348,13 @@ class WorkflowService:
                         credential_id = tool.get("credential_id")
                         if provider:
                             if credential_id:
-                                self._check_credential_policy_compliance(
-                                    credential_id, provider, PluginCredentialType.TOOL
-                                )
+                                from core.helper.credential_utils import check_credential_policy_compliance
+
+                                check_credential_policy_compliance(credential_id, provider, PluginCredentialType.TOOL)
                             else:
                                 self._check_default_tool_credential(workflow.tenant_id, provider)
 
                 elif node_type in ["llm", "knowledge_retrieval", "parameter_extractor", "question_classifier"]:
-                    # These nodes use LLM models - validate the provider+model combination
                     model_config = node_data.get("model", {})
                     provider = model_config.get("provider")
                     model_name = model_config.get("name")
@@ -365,38 +368,10 @@ class WorkflowService:
                         raise ValueError(f"Node {node_id} ({node_type}): Missing provider or model configuration")
 
             except Exception as e:
-                # Re-raise the error immediately with context
                 if isinstance(e, ValueError):
                     raise e
                 else:
                     raise ValueError(f"Node {node_id} ({node_type}): {str(e)}")
-
-    def _check_credential_policy_compliance(
-        self, credential_id: str, provider: str, credential_type: PluginCredentialType
-    ) -> None:
-        """
-        Check credential policy compliance for the given credential ID.
-
-        :param credential_id: The credential ID to check
-        :raises ValueError: If credential policy compliance check fails
-        """
-        try:
-            from services.enterprise.plugin_manager_service import (
-                CheckCredentialPolicyComplianceRequest,
-                PluginManagerService,
-            )
-            from services.feature_service import FeatureService
-
-            if FeatureService.get_system_features().plugin_manager.enabled and credential_id:
-                PluginManagerService.check_credential_policy_compliance(
-                    CheckCredentialPolicyComplianceRequest(
-                        dify_credential_id=credential_id,
-                        provider=provider,
-                        credential_type=credential_type,
-                    )
-                )
-        except Exception as e:
-            raise e
 
     def _validate_llm_model_config(self, tenant_id: str, provider: str, model_name: str) -> None:
         """
@@ -460,7 +435,11 @@ class WorkflowService:
                 raise ValueError("No default credential found")
 
             # Check credential policy compliance using the default credential ID
-            self._check_credential_policy_compliance(default_provider.id, provider, PluginCredentialType.TOOL)
+            from core.helper.credential_utils import check_credential_policy_compliance
+
+            check_credential_policy_compliance(
+                credential_id=default_provider.id, provider=provider, credential_type=PluginCredentialType.TOOL
+            )
 
         except Exception as e:
             raise ValueError(f"Failed to validate default credential for tool provider {provider}: {str(e)}")
@@ -490,7 +469,9 @@ class WorkflowService:
             try:
                 for config in load_balancing_configs:
                     if config.get("credential_id"):
-                        self._check_credential_policy_compliance(
+                        from core.helper.credential_utils import check_credential_policy_compliance
+
+                        check_credential_policy_compliance(
                             config["credential_id"], provider, PluginCredentialType.MODEL
                         )
             except Exception as e:
@@ -522,7 +503,7 @@ class WorkflowService:
                 model_type=ModelType.LLM,
                 model=model_name,
             )
-            return provider_model_setting and provider_model_setting.load_balancing_enabled
+            return provider_model_setting is not None and provider_model_setting.load_balancing_enabled
 
         except Exception:
             # If we can't determine the status, assume load balancing is not enabled
@@ -540,7 +521,6 @@ class WorkflowService:
         try:
             from services.model_load_balancing_service import ModelLoadBalancingService
 
-            # Use the existing service to get load balancing configurations
             model_load_balancing_service = ModelLoadBalancingService()
             _, configs = model_load_balancing_service.get_load_balancing_configs(
                 tenant_id=tenant_id,
@@ -550,15 +530,11 @@ class WorkflowService:
                 config_from="predefined-model",  # Check both predefined and custom models
             )
 
-            # Also get custom model configurations
             _, custom_configs = model_load_balancing_service.get_load_balancing_configs(
                 tenant_id=tenant_id, provider=provider, model=model_name, model_type="llm", config_from="custom-model"
             )
-
-            # Combine both lists
             all_configs = configs + custom_configs
 
-            # Filter out configurations without credential_id (these are custom credentials stored directly)
             return [config for config in all_configs if config.get("credential_id")]
 
         except Exception:
@@ -862,7 +838,7 @@ class WorkflowService:
 
         return new_app
 
-    def validate_features_structure(self, app_model: App, features: dict) -> dict:
+    def validate_features_structure(self, app_model: App, features: dict):
         if app_model.mode == AppMode.ADVANCED_CHAT.value:
             return AdvancedChatAppConfigManager.config_validate(
                 tenant_id=app_model.tenant_id, config=features, only_structure_validate=True

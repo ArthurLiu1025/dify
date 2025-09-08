@@ -24,11 +24,8 @@ from core.provider_manager import ProviderManager
 from extensions.ext_redis import redis_client
 from models.provider import ProviderType
 from services.enterprise.plugin_manager_service import (
-    CheckCredentialPolicyComplianceRequest,
     PluginCredentialType,
-    PluginManagerService,
 )
-from services.feature_service import FeatureService
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +35,7 @@ class ModelInstance:
     Model instance class
     """
 
-    def __init__(self, provider_model_bundle: ProviderModelBundle, model: str) -> None:
+    def __init__(self, provider_model_bundle: ProviderModelBundle, model: str):
         self.provider_model_bundle = provider_model_bundle
         self.model = model
         self.provider = provider_model_bundle.configuration.provider.provider
@@ -52,7 +49,7 @@ class ModelInstance:
         )
 
     @staticmethod
-    def _fetch_credentials_from_bundle(provider_model_bundle: ProviderModelBundle, model: str) -> dict:
+    def _fetch_credentials_from_bundle(provider_model_bundle: ProviderModelBundle, model: str):
         """
         Fetch credentials from provider model bundle
         :param provider_model_bundle: provider model bundle
@@ -348,7 +345,7 @@ class ModelInstance:
             ),
         )
 
-    def _round_robin_invoke(self, function: Callable[..., Any], *args, **kwargs) -> Any:
+    def _round_robin_invoke(self, function: Callable[..., Any], *args, **kwargs):
         """
         Round-robin invoke
         :param function: function to invoke
@@ -370,7 +367,14 @@ class ModelInstance:
 
             # Additional policy compliance check as fallback (in case fetch_next didn't catch it)
             try:
-                self.load_balancing_manager._check_credential_policy_compliance(lb_config)
+                from core.helper.credential_utils import check_credential_policy_compliance
+
+                if lb_config.credential_id:
+                    check_credential_policy_compliance(
+                        credential_id=lb_config.credential_id,
+                        provider=self.provider,
+                        credential_type=PluginCredentialType.MODEL,
+                    )
             except Exception as e:
                 logger.warning(
                     "Load balancing config %s failed policy compliance check in round-robin: %s", lb_config.id, str(e)
@@ -395,7 +399,7 @@ class ModelInstance:
             except Exception as e:
                 raise e
 
-    def get_tts_voices(self, language: Optional[str] = None) -> list:
+    def get_tts_voices(self, language: Optional[str] = None):
         """
         Invoke large language tts model voices
 
@@ -410,7 +414,7 @@ class ModelInstance:
 
 
 class ModelManager:
-    def __init__(self) -> None:
+    def __init__(self):
         self._provider_manager = ProviderManager()
 
     def get_model_instance(self, tenant_id: str, provider: str, model_type: ModelType, model: str) -> ModelInstance:
@@ -469,7 +473,7 @@ class LBModelManager:
         model: str,
         load_balancing_configs: list[ModelLoadBalancingConfiguration],
         managed_credentials: Optional[dict] = None,
-    ) -> None:
+    ):
         """
         Load balancing model manager
         :param tenant_id: tenant_id
@@ -533,7 +537,14 @@ class LBModelManager:
 
             # Check policy compliance for the selected configuration
             try:
-                self._check_credential_policy_compliance(config)
+                from core.helper.credential_utils import check_credential_policy_compliance
+
+                if config.credential_id:
+                    check_credential_policy_compliance(
+                        credential_id=config.credential_id,
+                        provider=self._provider,
+                        credential_type=PluginCredentialType.MODEL,
+                    )
             except Exception as e:
                 logger.warning("Load balancing config %s failed policy compliance check: %s", config.id, str(e))
                 cooldown_load_balancing_configs.append(config)
@@ -561,7 +572,7 @@ model: %s""",
 
             return config
 
-    def cooldown(self, config: ModelLoadBalancingConfiguration, expire: int = 60) -> None:
+    def cooldown(self, config: ModelLoadBalancingConfiguration, expire: int = 60):
         """
         Cooldown model load balancing config
         :param config: model load balancing config
@@ -610,22 +621,3 @@ model: %s""",
 
         ttl = cast(int, ttl)
         return True, ttl
-
-    def _check_credential_policy_compliance(self, config: ModelLoadBalancingConfiguration) -> None:
-        """
-        Check credential policy compliance for the given load balancing configuration.
-
-        :param config: The load balancing configuration to check
-        """
-        if FeatureService.get_system_features().plugin_manager.enabled and config.credential_source_type:
-            # Only check policy compliance for configurations that have a credential_id
-            # This includes both "provider" and "custom_model" credential source types
-            # Custom credentials stored directly in encrypted_config (without credential_id) are not checked
-            if config.credential_id:
-                PluginManagerService.check_credential_policy_compliance(
-                    CheckCredentialPolicyComplianceRequest(
-                        dify_credential_id=config.credential_id,
-                        provider=self._provider,
-                        credential_type=PluginCredentialType.MODEL,
-                    )
-                )
